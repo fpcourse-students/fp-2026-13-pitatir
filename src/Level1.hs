@@ -7,7 +7,6 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Syntax
 import Types
-import MetaUtils (todo)
 
 
 -- 1.1. Построение ограничений.
@@ -26,9 +25,21 @@ equations env@(Env types) term expected = case term of
   Var name -> case Map.lookup name types of
     Nothing -> throwError ("Свободная переменная: " <> name)
     Just ty -> pure [(expected, ty)]
-  Lam _ _ -> todo "equations.Lam"
-  App _ _ -> todo "equations.App"
-  If {} -> todo "equations.If"
+  Lam name body -> do
+    arg <- fresh
+    result <- fresh
+    bodyEq <- equations (Env (Map.insert name arg types)) body result
+    pure ((expected, arg :-> result) : bodyEq)
+  App f arg -> do
+    argTy <- fresh
+    left <- equations env f (argTy :-> expected)
+    right <- equations env arg argTy
+    pure (left ++ right)
+  If cond yes no -> do
+    condEq <- equations env cond TBool
+    yesEq <- equations env yes expected
+    noEq <- equations env no expected
+    pure (condEq ++ yesEq ++ noEq)
 
 
 -- 1.2. Главный унификатор.
@@ -37,7 +48,18 @@ equations env@(Env types) term expected = case term of
 -- сообщите причину отказа.
 
 unify :: MonadError String m => Ty -> Ty -> m SubstTy
-unify = todo "unify"
+unify lhs rhs
+  | lhs == rhs = pure mempty
+unify (TVar name) ty
+  | Set.member name (freeTVars ty) =
+      throwError ("Типовая переменная " <> name <> " входит в тип " <> show ty)
+  | otherwise = pure (substTyOf [(name, ty)])
+unify ty (TVar name) = unify (TVar name) ty
+unify (a :-> b) (c :-> d) = do
+  s1 <- unify a c
+  s2 <- unify (appSubstTy s1 b) (appSubstTy s1 d)
+  pure (s2 <> s1)
+unify lhs rhs = throwError ("Несовместимые типы: " <> show lhs <> " и " <> show rhs)
 
 
 -- 1.3. Решение системы уравнений.
@@ -47,7 +69,12 @@ unify = todo "unify"
 -- В Types даны применение и композиция подстановок.
 
 solve :: MonadError String m => [Equation] -> m SubstTy
-solve = todo "solve"
+solve [] = pure mempty
+solve ((lhs, rhs) : rest) = do
+  s1 <- unify lhs rhs
+  let apply = appSubstTy s1
+  s2 <- solve (map (bimap apply apply) rest)
+  pure (s2 <> s1)
 
 
 -- 1.4. Главный тип замкнутого терма.
@@ -56,5 +83,8 @@ solve = todo "solve"
 -- к типу корня. Если у терма нет типа, верните ошибку.
 
 inferClosed :: Expr -> Either String Ty
-inferClosed _term = runInfer do
-  todo "inferClosed"
+inferClosed term = runInfer do
+  expected <- fresh
+  eqs <- equations (envOf []) term expected
+  subst <- solve eqs
+  pure (appSubstTy subst expected)
